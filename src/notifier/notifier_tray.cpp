@@ -6,8 +6,11 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QMenu>
 #include <QPainter>
+#include <QPen>
+#include <QPolygonF>
 #include <QPixmap>
 #include <QProcess>
 #include <QStandardPaths>
@@ -85,11 +88,24 @@ QIcon NotifierTray::makeIcon(int upgradable, bool busy) {
         QFont f = p.font();
         f.setBold(true);
         f.setPixelSize(qMax(8, size * 6 / 10));
-        p.setFont(f);
-        const QString label = busy ? QStringLiteral("…")
-                            : upgradable > 0 ? (upgradable > 99 ? QStringLiteral("99+") : QString::number(upgradable))
-                                             : QStringLiteral("✓");
-        p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, label);
+        if (!busy && upgradable <= 0) {
+            // Drawn, not typed: many fonts lack U+2713.
+            p.setPen(QPen(Qt::white, qMax(1.5, size * 0.12), Qt::SolidLine,
+                          Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolyline(QPolygonF({QPointF(size * 0.28, size * 0.52),
+                                      QPointF(size * 0.44, size * 0.68),
+                                      QPointF(size * 0.73, size * 0.35)}));
+        } else {
+            const QString label = busy ? QStringLiteral("…")
+                                : upgradable > 99 ? QStringLiteral("99+")
+                                                  : QString::number(upgradable);
+            // Shrink until it fits inside the disc ("99+" is too wide at the default size).
+            while (f.pixelSize() > 5 && QFontMetricsF(f).horizontalAdvance(label) > size * 0.86)
+                f.setPixelSize(f.pixelSize() - 1);
+            p.setFont(f);
+            p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, label);
+        }
         p.end();
         icon.addPixmap(pm);
     }
