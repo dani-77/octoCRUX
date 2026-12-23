@@ -101,6 +101,7 @@ private slots:
     void testUpgradePreviewShowsBinaryAvailability();
     void testSyncConfirmationListsTheCacheStep();
     void testUpdateLockedPortFromBinaryPreview();
+    void testInstallPreviewAsksAboutTheNewPorts();
     void testPreviewWaitsForASlowBinaryReport();
 
 private:
@@ -736,6 +737,57 @@ void TestMainWindow::testUpdateLockedPortFromBinaryPreview() {
     }
     QVERIFY(clang);
     QVERIFY(m_window->lockedBinaryArchive(*clang).isEmpty());
+}
+
+void TestMainWindow::testInstallPreviewAsksAboutTheNewPorts() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString report = dir.filePath(QStringLiteral("report.txt"));
+    {
+        QFile f(report);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("would-cache      a2ps                         4.15.8-1 (1234 bytes)\n");
+    }
+    QVERIFY2(installFakeTools(), "fake prt-get/ports not first in PATH; refusing to click");
+    QTest::qWait(50); // let a report scheduled by an earlier refresh go by (disabled) first
+    auto restore = qScopeGuard([&]() {
+        removeFakeTools();
+        qunsetenv("FAKE_CACHE_REPORT");
+        qunsetenv("FAKE_CACHE_DELAY");
+        m_window->binaryCacheProbe()->setToolPath(QString());
+        m_adapter->setBinaryCacheTool(QString());
+        m_window->setSearchText(QString());
+    });
+    const QString fakeCache = m_sourceDir + QStringLiteral("/tests/scripts/fake_d77crux_cache.sh");
+    qputenv("FAKE_CACHE_REPORT", report.toLocal8Bit());
+    qputenv("FAKE_CACHE_DELAY", "1"); // slow enough to have to wait for it
+    m_window->binaryCacheProbe()->setToolPath(fakeCache);
+
+    m_window->setSearchText(QStringLiteral("a2ps"));
+    m_window->tableView()->selectRow(0);
+    QString summary;
+    QTimer poll; // the progress dialog comes first and is left alone
+    connect(&poll, &QTimer::timeout, this, [&]() {
+        if (auto *dlg = qobject_cast<TransactionPreviewDialog*>(QApplication::activeModalWidget())) {
+            summary = dlg->summaryText();
+            dlg->reject();
+        }
+    });
+    poll.start(20);
+    QToolButton *install = toolButton(QStringLiteral("Install"));
+    QVERIFY(install && install->isEnabled());
+    install->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!summary.isEmpty(), 10000);
+    poll.stop();
+    QVERIFY2(summary.contains(QStringLiteral("d77crux-cache places it first, installs without compiling (1): a2ps")), qPrintable(summary));
+    static const QRegularExpression commands(QStringLiteral("  1\\. \\S+fake_d77crux_cache\\.sh [^\\n]*a2ps\\n  2\\. prt-get depinst [^\\n]*a2ps\\n"));
+    QVERIFY2(summary.contains(commands), qPrintable(summary));
+    bool asked = false;
+    for (const QString &line : probeLines()) { // rejected: only reports ran
+        QVERIFY2(line.startsWith(QStringLiteral("d77crux-cache -n")), qPrintable(line));
+        asked |= line.endsWith(QStringLiteral(" a2ps"));
+    }
+    QVERIFY(asked);
 }
 
 void TestMainWindow::testPreviewWaitsForASlowBinaryReport() {

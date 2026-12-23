@@ -12,13 +12,13 @@
 namespace OctoCRUX {
 
 /**
- * @brief What d77crux-cache (the d77crux binary cache for core/opt/xorg) says
- * about one outdated port.
+ * @brief What d77crux-cache (the d77crux binary cache) says about one port
+ * that is outdated or about to be installed.
  *
  * d77crux-cache places verified CRUX binaries where pkgmk finds them, so
  * prt-get installs instead of compiling; prt-get stays the only authority.
  * OctoCRUX only reads its report ("d77crux-cache -n", unprivileged) to tell
- * the user which updates will compile.
+ * the user which ports will compile.
  */
 enum class BinaryStatus {
     Unknown,         ///< not in the report (e.g. not installed, or no report)
@@ -26,6 +26,7 @@ enum class BinaryStatus {
     NotPlaced,       ///< would-cache: a binary exists, but d77crux-cache must run as root first
     Pending,         ///< skip-version: the port is newer than the snapshot; a binary should follow
     LockedAvailable, ///< locked: a binary exists, but the port is locked
+    NeedsLibraries,  ///< skip-libraries: the binary was linked to libraries this system lacks; compiles
     Builds,          ///< skip-absent/collection/modified/foreign, failed: compiles from source
 };
 
@@ -48,6 +49,15 @@ public:
     Entry entry(const QString &port) const;
     bool isEmpty() const { return m_entries.isEmpty(); }
 
+    /** Adds the entries and extra ports of another report; its entries win. */
+    void merge(const BinaryCacheReport &other);
+
+    /**
+     * Ports d77crux-cache suggests installing, so that binaries it had to skip
+     * (NeedsLibraries) can be used. Includes the ports it was asked about.
+     */
+    const QStringList &suggestedPorts() const { return m_suggestedPorts; }
+
     /** For skip-version: "tree 0.5.13.6-1, release 0.5.13.5-1" -> {"0.5.13.6-1", "0.5.13.5-1"}. */
     static QPair<QString, QString> treeAndRelease(const QString &detail);
 
@@ -56,6 +66,7 @@ public:
 
 private:
     QHash<QString, Entry> m_entries;
+    QStringList m_suggestedPorts;
 };
 
 /** Everything the transaction preview needs to show binary availability. */
@@ -86,8 +97,13 @@ public:
 
     bool isAvailable() const;
     bool isRunning() const;
-    /** Starts a report unless one is running or the tool is missing. */
-    bool start();
+    /**
+     * Starts a report unless one is running or the tool is missing. Without
+     * ports it covers the outdated ones; otherwise those ports and the
+     * dependencies they still need, and the previous report is dropped first,
+     * because it was about other ports.
+     */
+    bool start(const QStringList &ports = {});
 
     const BinaryCacheReport &lastReport() const { return m_report; }
     bool hasReport() const { return m_hasReport; }

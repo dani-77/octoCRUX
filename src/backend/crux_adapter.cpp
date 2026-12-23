@@ -620,9 +620,20 @@ QList<CruxAdapter::BatchedOperation> CruxAdapter::buildBatchedOperations(const T
     }
 
     // 0. d77crux-cache places verified binaries first, so prt-get installs them
-    // instead of compiling. Only before updates: it only handles outdated ports.
-    if (plan.runBinaryCacheFirst && !m_binaryCacheTool.isEmpty() && !upgradeTargets.isEmpty()) {
-        ops.prepend(binaryCacheOperation());
+    // instead of compiling. Without arguments it handles the outdated ports; new
+    // ports have to be named. In this order: a run without arguments removes the
+    // archives it did not look at.
+    if (plan.runBinaryCacheFirst && !m_binaryCacheTool.isEmpty()) {
+        if (!installTargets.isEmpty()) {
+            QStringList names;
+            for (const BuildTarget &t : installTargets) {
+                names << t.name;
+            }
+            ops.prepend(binaryCacheOperation(names));
+        }
+        if (!upgradeTargets.isEmpty()) {
+            ops.prepend(binaryCacheOperation());
+        }
     }
 
     for (int i = 0; i < ops.size(); ++i) {
@@ -632,9 +643,10 @@ QList<CruxAdapter::BatchedOperation> CruxAdapter::buildBatchedOperations(const T
     return ops;
 }
 
-CruxAdapter::BatchedOperation CruxAdapter::binaryCacheOperation() const {
+CruxAdapter::BatchedOperation CruxAdapter::binaryCacheOperation(const QStringList &ports) const {
     BatchedOperation op;
     op.program = m_binaryCacheTool;
+    op.arguments = ports;
     op.description = QStringLiteral("Placing verified binary packages (d77crux-cache)");
     op.optional = true;
     return op;

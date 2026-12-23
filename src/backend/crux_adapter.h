@@ -113,7 +113,7 @@ private:
     Failure m_firstFailure;
     QList<BatchedOperation> lockedBinaryOperations(const TransactionPlan &plan) const;
     QString m_binaryCacheTool;
-    BatchedOperation binaryCacheOperation() const;
+    BatchedOperation binaryCacheOperation(const QStringList &ports = {}) const;
     bool m_cancellationRequested = false;
 
     QString m_rootPrefix;

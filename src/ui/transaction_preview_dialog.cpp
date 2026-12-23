@@ -179,8 +179,8 @@ QStringList TransactionPreviewDialog::describeBinaries(const TransactionPlan &pl
     if (!binaries.available) {
         return out;
     }
-    QStringList ready, notPlaced, pending, locked, builds;
-    QStringList largePending, largeBuilds;
+    QStringList ready, notPlaced, pending, locked, needsLibraries, builds;
+    QStringList largePending, largeNeedsLibraries, largeBuilds;
     QStringList seen;
     for (const TransactionStep &step : plan.steps) {
         const bool buildStep = step.action == TransactionAction::Install || step.action == TransactionAction::Upgrade
@@ -210,6 +210,10 @@ QStringList TransactionPreviewDialog::describeBinaries(const TransactionPlan &pl
         case BinaryStatus::LockedAvailable:
             locked << name;
             break;
+        case BinaryStatus::NeedsLibraries:
+            needsLibraries << QStringLiteral("%1 (%2)").arg(name, e.detail);
+            if (large) largeNeedsLibraries << step.portName;
+            break;
         case BinaryStatus::Builds:
             builds << QStringLiteral("%1 (%2)").arg(name, e.detail);
             if (large) largeBuilds << step.portName;
@@ -225,7 +229,8 @@ QStringList TransactionPreviewDialog::describeBinaries(const TransactionPlan &pl
             lockedSkippedWithBinary << (binaries.largePorts.contains(port) ? port + QStringLiteral(" [large]") : port);
         }
     }
-    if (ready.isEmpty() && notPlaced.isEmpty() && pending.isEmpty() && locked.isEmpty() && builds.isEmpty()
+    if (ready.isEmpty() && notPlaced.isEmpty() && pending.isEmpty() && locked.isEmpty()
+        && needsLibraries.isEmpty() && builds.isEmpty()
         && lockedSkippedWithBinary.isEmpty()) {
         return out;
     }
@@ -253,9 +258,23 @@ QStringList TransactionPreviewDialog::describeBinaries(const TransactionPlan &pl
         }
     };
     add(QStringLiteral("Binary ready, installs without compiling"), ready);
-    add(QStringLiteral("Binary available, not placed yet (run d77crux-cache as root before Apply, or it compiles)"), notPlaced);
+    add(plan.runBinaryCacheFirst
+            ? QStringLiteral("Binary available, d77crux-cache places it first, installs without compiling")
+            : QStringLiteral("Binary available, not placed yet (run d77crux-cache as root before Apply, or it compiles)"),
+        notPlaced);
     add(QStringLiteral("Binary on its way (the port is newer than the snapshot), compiles now"), pending);
     add(QStringLiteral("Binary available, but locked"), locked);
+    add(QStringLiteral("Binary needs libraries this system does not have, compiles from source"), needsLibraries);
+    if (!needsLibraries.isEmpty()) {
+        QStringList missing;
+        for (const QString &port : binaries.report.suggestedPorts()) {
+            if (!seen.contains(port)) missing << port;
+        }
+        if (!missing.isEmpty()) {
+            out << QStringLiteral("    To use those binaries, install these ports first: %1")
+                       .arg(missing.join(QStringLiteral(", ")));
+        }
+    }
     add(QStringLiteral("Compiles from source"), builds);
     add(QStringLiteral("Locked and skipped, but a binary is available (right-click > Update from its binary)"),
         lockedSkippedWithBinary);
@@ -264,6 +283,11 @@ QStringList TransactionPreviewDialog::describeBinaries(const TransactionPlan &pl
     if (!largePending.isEmpty()) {
         warnings << QStringLiteral("%1 take(s) long to compile, and a binary should come with the next snapshot: "
                                    "consider leaving them out of this run.").arg(largePending.join(QStringLiteral(", ")));
+    }
+    if (!largeNeedsLibraries.isEmpty()) {
+        warnings << QStringLiteral("%1 take(s) long to compile, and the binary cannot be used here: "
+                                   "see the libraries it needs above.")
+                        .arg(largeNeedsLibraries.join(QStringLiteral(", ")));
     }
     if (!largeBuilds.isEmpty()) {
         warnings << QStringLiteral("%1 take(s) long to compile and no binary is expected.")

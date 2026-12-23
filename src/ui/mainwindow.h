@@ -194,10 +194,11 @@ private:
     /**
      * Before a preview: if d77crux-cache is installed and its report is still
      * running (or none exists yet), wait for it, so the preview can say which
-     * updates install from a binary. Shows a skippable progress dialog when it
+     * updates install from a binary. For an install it also asks about the new
+     * ports, which that report does not cover. Shows a skippable progress dialog when it
      * takes longer than half a second.
      */
-    void waitForBinaryReport();
+    void waitForBinaryReport(const TransactionPlan &plan);
     QString leftoverWorkRoot() const;
     /** True if at least one package is outdated and unlocked (Upgrade All has work). */
     bool hasUpgradablePackages() const;
@@ -271,7 +272,8 @@ private:
     bool m_rejectedReportedThisRun = false;
 
     QString m_workRootOverride;
-    BinaryCacheProbe *m_binaryProbe = nullptr;
+    BinaryCacheProbe *m_binaryProbe = nullptr;  // the outdated ports, in the background
+    BinaryCacheProbe *m_installProbe = nullptr; // the ports of an install, for its preview
     QString m_binarySnapshotFile = QStringLiteral("/var/lib/d77crux-cache/channel-published");
     QString m_packageDirOverride;
     std::shared_ptr<OctoCruxSettings> m_settings;

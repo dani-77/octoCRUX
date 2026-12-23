@@ -88,6 +88,7 @@ MainWindow::MainWindow(std::shared_ptr<ICruxBackend> backend, QWidget *parent)
 
     // Before the first refresh: it schedules the first binary cache report.
     m_binaryProbe = new BinaryCacheProbe(this);
+    m_installProbe = new BinaryCacheProbe(this);
     setupUi();
 
     connect(m_backend.get(), &ICruxBackend::outputReceived,
@@ -1227,7 +1228,7 @@ bool MainWindow::runTransaction(const QString &title, TransactionPlan plan) {
         }
     }
 
-    // With d77crux-cache installed, it runs (as root) before the updates, so the
+    // With d77crux-cache installed, it runs (as root) before updates and installs, so the
     // binaries it verifies are in place when prt-get looks for them.
     m_backend->setBinaryCacheTool(m_binaryProbe->toolPath());
     plan.runBinaryCacheFirst = m_binaryProbe->isAvailable();
@@ -1295,14 +1296,29 @@ void MainWindow::onBuildChecksChanged() {
     loadBuildChecks(m_detailPort); // refresh dependent widgets (radios, risk label)
 }
 
-void MainWindow::waitForBinaryReport() {
-    if (!m_binaryProbe->isAvailable() || (m_binaryProbe->hasReport() && !m_binaryProbe->isRunning())) {
+void MainWindow::waitForBinaryReport(const TransactionPlan &plan) {
+    if (!m_binaryProbe->isAvailable()) {
         return;
     }
-    if (!m_binaryProbe->isRunning() && !m_binaryProbe->start()) {
+    if (!m_binaryProbe->hasReport() && !m_binaryProbe->isRunning()) {
+        m_binaryProbe->start();
+    }
+    // The background report covers outdated ports only: ask about the new ones.
+    QStringList installs;
+    for (const TransactionStep &step : plan.steps) {
+        if (step.action == TransactionAction::Install && !installs.contains(step.portName)) {
+            installs << step.portName;
+        }
+    }
+    if (!installs.isEmpty()) {
+        m_installProbe->setToolPath(m_binaryProbe->toolPath());
+        m_installProbe->start(installs);
+    }
+    const auto running = [this]() { return m_binaryProbe->isRunning() || m_installProbe->isRunning(); };
+    if (!running()) {
         return;
     }
-    QProgressDialog progress(QStringLiteral("Checking which updates have binary packages (d77crux-cache)..."),
+    QProgressDialog progress(QStringLiteral("Checking which ports have binary packages (d77crux-cache)..."),
                              QStringLiteral("Continue without"), 0, 0, this);
     progress.setObjectName(QStringLiteral("binaryReportProgress"));
     progress.setWindowTitle(QStringLiteral("Binary packages"));
@@ -1312,18 +1328,25 @@ void MainWindow::waitForBinaryReport() {
     QTimer limit;
     limit.setSingleShot(true);
     connect(&limit, &QTimer::timeout, &loop, &QEventLoop::quit);
-    connect(m_binaryProbe, &BinaryCacheProbe::reportReady, &loop, &QEventLoop::quit);
+    for (BinaryCacheProbe *probe : {m_binaryProbe, m_installProbe}) {
+        connect(probe, &BinaryCacheProbe::reportReady, &loop, [&loop, &running]() {
+            if (!running()) loop.quit();
+        });
+    }
     connect(&progress, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
     limit.start(kBinaryReportWaitMs);
     progress.setValue(0);
-    if (m_binaryProbe->isRunning()) {
+    if (running()) {
         loop.exec();
     }
     progress.reset();
 }
 
 bool MainWindow::confirmTransaction(const QString &title, TransactionPlan &plan) {
-    waitForBinaryReport();
+    waitForBinaryReport(plan);
+    const bool installs = std::any_of(plan.steps.cbegin(), plan.steps.cend(), [](const TransactionStep &s) {
+        return s.action == TransactionAction::Install;
+    });
     for (;;) {
         const QList<QStringList> commands = m_backend->transactionCommands(plan);
         if (commands.isEmpty()) {
@@ -1343,8 +1366,12 @@ bool MainWindow::confirmTransaction(const QString &title, TransactionPlan &plan)
         }
 
         BinaryCacheContext binaries;
-        binaries.available = m_binaryProbe->isAvailable() && m_binaryProbe->hasReport();
+        const bool installReport = installs && m_installProbe->hasReport();
+        binaries.available = m_binaryProbe->isAvailable() && (m_binaryProbe->hasReport() || installReport);
         binaries.report = m_binaryProbe->lastReport();
+        if (installReport) {
+            binaries.report.merge(m_installProbe->lastReport());
+        }
         binaries.snapshotPublished = BinaryCacheContext::readSnapshotPublished(m_binarySnapshotFile);
         binaries.now = QDateTime::currentDateTime();
         binaries.largePorts = m_settings ? m_settings->largePorts() : OctoCruxSettings::defaultLargePorts();

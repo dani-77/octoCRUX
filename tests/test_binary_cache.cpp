@@ -22,6 +22,10 @@ private slots:
     void testPreviewSectionAbsentWithoutReport();
     void testProbeRunsTheToolAndKeepsTheLastGoodReport();
     void testCacheStepComesFirstOnlyBeforeUpdates();
+    void testCacheStepNamesThePortsToInstall();
+    void testInstallRunsCacheThenDepinst();
+    void testMissingLibraries();
+    void testProbeAboutNamedPorts();
     void testTransactionRunsCacheThenUpdates();
     void testCacheFailureDoesNotStopTheUpdates();
     void testSyncRunsCacheAfterPortsOnly();
@@ -248,6 +252,18 @@ TransactionPlan upgradePlan(const QStringList &ports) {
     }
     return plan;
 }
+
+TransactionPlan installPlan(const QStringList &ports) {
+    TransactionPlan plan;
+    for (const QString &p : ports) {
+        TransactionStep s;
+        s.action = TransactionAction::Install;
+        s.portName = p;
+        plan.steps << s;
+        plan.toInstall << p;
+    }
+    return plan;
+}
 } // namespace
 
 void TestBinaryCache::testCacheStepComesFirstOnlyBeforeUpdates() {
@@ -280,6 +296,108 @@ void TestBinaryCache::testCacheStepComesFirstOnlyBeforeUpdates() {
                                                          {QStringLiteral("sudo"), QStringLiteral("/usr/bin/d77crux-cache")}}));
     adapter.setBinaryCacheTool(QString());
     QCOMPARE(adapter.syncCommands().size(), 1);
+}
+
+void TestBinaryCache::testCacheStepNamesThePortsToInstall() {
+    CruxAdapter adapter;
+    adapter.setPrivilegeHelperType(PrivilegeHelperType::Sudo);
+    adapter.setBinaryCacheTool(QStringLiteral("/usr/bin/d77crux-cache"));
+    TransactionPlan plan = installPlan({QStringLiteral("bluez"), QStringLiteral("blueman")});
+    plan.runBinaryCacheFirst = true;
+    QList<QStringList> cmds = adapter.transactionCommands(plan);
+    QCOMPARE(cmds.size(), 2);
+    QCOMPARE(cmds.at(0), (QStringList{QStringLiteral("sudo"), QStringLiteral("/usr/bin/d77crux-cache"),
+                                      QStringLiteral("bluez"), QStringLiteral("blueman")}));
+    QCOMPARE(cmds.at(1).mid(0, 3), (QStringList{QStringLiteral("sudo"), QStringLiteral("prt-get"), QStringLiteral("depinst")}));
+
+    // With updates too, the run without ports comes first: it would remove the
+    // archives of the other one.
+    plan.steps << upgradePlan({QStringLiteral("dash")}).steps;
+    cmds = adapter.transactionCommands(plan);
+    QCOMPARE(cmds.size(), 4);
+    QCOMPARE(cmds.at(0), (QStringList{QStringLiteral("sudo"), QStringLiteral("/usr/bin/d77crux-cache")}));
+    QCOMPARE(cmds.at(1).size(), 4);
+    QCOMPARE(cmds.at(1).at(2), QStringLiteral("bluez"));
+    QCOMPARE(cmds.at(2).at(2), QStringLiteral("update"));
+    QCOMPARE(cmds.at(3).at(2), QStringLiteral("depinst"));
+
+    // A forced rebuild compiles whatever is in place.
+    TransactionPlan rebuild = upgradePlan({QStringLiteral("dash")});
+    rebuild.steps.first().action = TransactionAction::Reinstall;
+    rebuild.runBinaryCacheFirst = true;
+    QCOMPARE(adapter.transactionCommands(rebuild).size(), 1);
+}
+
+void TestBinaryCache::testInstallRunsCacheThenDepinst() {
+    for (const char *exitCode : {"0", "1"}) { // its failure never stops the install
+        FakeRun run;
+        qputenv("FAKE_CACHE_PLACE_EXIT", exitCode);
+        QSignalSpy spy(&run.adapter, &ICruxBackend::operationFinished);
+        TransactionPlan plan = installPlan({QStringLiteral("dmenu")});
+        plan.runBinaryCacheFirst = true;
+        QVERIFY(run.adapter.executeTransaction(plan));
+        QVERIFY(spy.wait(10000));
+        QCOMPARE(run.lines(), (QStringList{QStringLiteral("d77crux-cache dmenu"), QStringLiteral("depinst dmenu")}));
+        QCOMPARE(spy.first().at(0).toInt(), 0);
+    }
+}
+
+void TestBinaryCache::testMissingLibraries() {
+    // d77crux-cache 0.2 -n blueman bluez dmenu, T480s, 2026-12-23.
+    const QString out = QStringLiteral(
+        "would-cache      dmenu                        5.4-1 (15640 bytes)\n"
+        "skip-libraries   bluez                        built with libical 4.0.9-1 (libical.so.4.0), not what is here\n"
+        "would-cache      blueman                      2.4.6-2 (951120 bytes)\n\n"
+        "Some binaries also use ports that are not installed and that prt-get does not ask for.\n"
+        "To use those binaries instead of compiling, install these too:\n"
+        "  d77crux-cache libical blueman bluez dmenu && prt-get depinst libical blueman bluez dmenu\n\n"
+        "skip-libraries=1 would-cache=2 \n");
+    BinaryCacheContext ctx;
+    ctx.available = true;
+    ctx.report = BinaryCacheReport::parse(out);
+    QCOMPARE(ctx.report.entry(QStringLiteral("bluez")).status, BinaryStatus::NeedsLibraries);
+
+    TransactionPlan plan = installPlan({QStringLiteral("dmenu"), QStringLiteral("bluez"), QStringLiteral("blueman")});
+    plan.runBinaryCacheFirst = true;
+    QStringList warnings;
+    const QString text = TransactionPreviewDialog::describeBinaries(plan, ctx, warnings).join(QLatin1Char('\n'));
+    QVERIFY2(text.contains(QStringLiteral("d77crux-cache places it first, installs without compiling (2): dmenu, blueman")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("Binary needs libraries this system does not have, compiles from source (1): "
+                                          "bluez (built with libical 4.0.9-1 (libical.so.4.0), not what is here)\n"
+                                          "    To use those binaries, install these ports first: libical\n")), qPrintable(text));
+    QVERIFY(warnings.isEmpty());
+    ctx.largePorts = {QStringLiteral("bluez")};
+    TransactionPreviewDialog::describeBinaries(plan, ctx, warnings);
+    QCOMPARE(warnings.size(), 1);
+    QVERIFY(warnings.first().contains(QStringLiteral("the binary cannot be used here")));
+
+    // Joined to the report about the outdated ports, which stays.
+    BinaryCacheReport both = BinaryCacheReport::parse(read(fixture()));
+    both.merge(ctx.report);
+    QCOMPARE(both.entry(QStringLiteral("dash")).status, BinaryStatus::Pending);
+    QCOMPARE(both.entry(QStringLiteral("dmenu")).status, BinaryStatus::NotPlaced);
+    QVERIFY(both.suggestedPorts().contains(QStringLiteral("libical")));
+}
+
+void TestBinaryCache::testProbeAboutNamedPorts() {
+    FakeRun run;
+    qputenv("FAKE_CACHE_REPORT", fixture().toLocal8Bit());
+    auto restore = qScopeGuard([]() {
+        qunsetenv("FAKE_CACHE_REPORT");
+        qunsetenv("FAKE_CACHE_FAIL");
+    });
+    BinaryCacheProbe probe;
+    probe.setToolPath(kFakeCache);
+    QSignalSpy spy(&probe, &BinaryCacheProbe::reportReady);
+    QVERIFY(probe.start({QStringLiteral("dmenu"), QStringLiteral("bluez")}));
+    QVERIFY(spy.wait(5000));
+    QCOMPARE(run.lines(), QStringList{QStringLiteral("d77crux-cache -n dmenu bluez")});
+    QVERIFY(probe.hasReport());
+    // A failure leaves no report: the previous one was about other ports.
+    qputenv("FAKE_CACHE_FAIL", "1");
+    QVERIFY(probe.start({QStringLiteral("strata")}));
+    QVERIFY(spy.wait(5000));
+    QVERIFY(!probe.hasReport());
 }
 
 void TestBinaryCache::testTransactionRunsCacheThenUpdates() {

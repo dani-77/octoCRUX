@@ -7,13 +7,14 @@
 namespace OctoCRUX {
 
 BinaryStatus BinaryCacheReport::statusForCategory(const QString &category) {
-    // d77crux-cache 0.1.2 note() categories.
+    // d77crux-cache 0.2 note() categories.
     static const QHash<QString, BinaryStatus> map = {
         {QStringLiteral("present"), BinaryStatus::Ready},
         {QStringLiteral("cached"), BinaryStatus::Ready},
         {QStringLiteral("would-cache"), BinaryStatus::NotPlaced},
         {QStringLiteral("skip-version"), BinaryStatus::Pending},
         {QStringLiteral("locked"), BinaryStatus::LockedAvailable},
+        {QStringLiteral("skip-libraries"), BinaryStatus::NeedsLibraries},
         {QStringLiteral("skip-absent"), BinaryStatus::Builds},
         {QStringLiteral("skip-collection"), BinaryStatus::Builds},
         {QStringLiteral("skip-modified"), BinaryStatus::Builds},
@@ -26,7 +27,13 @@ BinaryStatus BinaryCacheReport::statusForCategory(const QString &category) {
 BinaryCacheReport BinaryCacheReport::parse(const QString &output) {
     BinaryCacheReport report;
     static const QRegularExpression lineRe(QStringLiteral("^([a-z][a-z-]*)\\s+(\\S+)\\s*(.*)$"));
+    static const QRegularExpression hintRe(QStringLiteral("^d77crux-cache (.+) && prt-get depinst "));
     for (const QString &raw : output.split(QLatin1Char('\n'))) {
+        const QRegularExpressionMatch hint = hintRe.match(raw.trimmed());
+        if (hint.hasMatch()) {
+            report.m_suggestedPorts = hint.captured(1).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            continue;
+        }
         const QRegularExpressionMatch m = lineRe.match(raw.trimmed());
         if (!m.hasMatch()) {
             continue;
@@ -38,6 +45,18 @@ BinaryCacheReport BinaryCacheReport::parse(const QString &output) {
         report.m_entries.insert(m.captured(2), Entry{status, m.captured(1), m.captured(3).trimmed()});
     }
     return report;
+}
+
+void BinaryCacheReport::merge(const BinaryCacheReport &other) {
+    m_entries.insert(other.m_entries);
+    for (const QString &port : other.m_suggestedPorts) {
+        if (!m_suggestedPorts.contains(port)) {
+            m_suggestedPorts << port;
+        }
+    }
+    if (other.checkedAt.isValid()) {
+        checkedAt = other.checkedAt;
+    }
 }
 
 BinaryCacheReport::Entry BinaryCacheReport::entry(const QString &port) const {
@@ -92,10 +111,14 @@ bool BinaryCacheProbe::isRunning() const {
     return m_process && m_process->state() != QProcess::NotRunning;
 }
 
-bool BinaryCacheProbe::start() {
+bool BinaryCacheProbe::start(const QStringList &ports) {
     const QString tool = toolPath();
     if (tool.isEmpty() || isRunning()) {
         return false;
+    }
+    if (!ports.isEmpty()) {
+        m_report = BinaryCacheReport();
+        m_hasReport = false;
     }
     m_process = std::make_unique<QProcess>();
     QProcess *p = m_process.get();
@@ -110,7 +133,7 @@ bool BinaryCacheProbe::start() {
         }
         emit reportReady();
     });
-    p->start(tool, {QStringLiteral("-n")});
+    p->start(tool, QStringList{QStringLiteral("-n")} + ports);
     p->closeWriteChannel();
     m_timeout.start();
     return true;
